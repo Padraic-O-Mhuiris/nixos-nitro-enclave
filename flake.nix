@@ -16,8 +16,14 @@
         nitro-cli = pkgs.callPackage ./pkgs/nitro-cli/package.nix { };
       };
 
+      nixosModules.default = ./modules/nitro-enclaves.nix;
+
       checks.${system} = {
         inherit (self.packages.${system}) nitro-cli;
+        host = import ./tests/host.nix {
+          inherit pkgs;
+          module = self.nixosModules.default;
+        };
       };
 
       formatter.${system} = pkgs.nixfmt-tree;
