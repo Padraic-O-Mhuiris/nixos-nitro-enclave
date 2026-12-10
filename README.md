@@ -19,20 +19,9 @@ It exists because no published report shows a NixOS host starting an enclave, an
 
 nixpkgs is nixos-unstable of 16 October 2026, with kernel 6.18.56 and QEMU 11.1.2.
 
-```mermaid
-flowchart LR
-  subgraph host["NixOS host"]
-    setup["driver, allocator, group, nitro-cli"]
-  end
-  device["/dev/nitro_enclaves"]
-  hypervisor["Nitro hypervisor"]
-  subgraph enclave["Enclave"]
-    image["kernel, init, security module, hello"]
-  end
-  setup -->|"tests/host.nix"| device
-  device -.->|"EC2 only: not run"| hypervisor
-  hypervisor -.->|"QEMU stands in: tests/emulated.nix"| image
-```
+![The operator runs nitro-cli on the NixOS host. nitro-cli and the allocator drive the kernel's nitro_enclaves driver, which asks the Nitro hypervisor to start the enclave. The hypervisor boots and measures the enclave, which answers with a heartbeat and runs its application. Green arrows ran on a NixOS VM, blue ones under QEMU, and orange ones need EC2 and haven't run.](docs/diagrams/context.svg)
+
+[docs/architecture.md](docs/architecture.md) explains the parts: how a host starts an enclave, what an image's measurements cover, and what the emulated check stands in for.
 
 ## Run the checks
 
@@ -109,15 +98,6 @@ If step 5 prints `hello from the enclave`, a NixOS host can start an enclave. Wh
 - **`nitro-cli` needs its log directory for everything,** even to list enclaves. The module creates it, with the group's rights.
 - **The kernel logs `No CPUs available in CPU pool` when the allocator starts.** The allocator empties the pool before it fills it, and the reservation succeeds [inference].
 
-## Layout
+## Read next
 
-| Path | Holds |
-|---|---|
-| `pkgs/nitro-cli/` | The package of `nitro-cli`, `vsock-proxy` and `nitro-enclaves-allocator` |
-| `modules/nitro-enclaves.nix` | The NixOS module for a host, `services.nitro-enclaves` |
-| `enclave/hello.nix` | The enclave image |
-| `enclave/kernel.nix` | The enclave's kernel, from nixpkgs |
-| `enclave/pcrs/` | The program that prints the enclave's measurements |
-| `tests/host.nix` | The host module on a NixOS VM |
-| `tests/emulated.nix` | The image under QEMU's `nitro-enclave` machine |
-| `hosts/ec2.nix` | The system for the test on EC2 |
+[docs/architecture.md](docs/architecture.md) has the flows, the invariants and a map of the code.
