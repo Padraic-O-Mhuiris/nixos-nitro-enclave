@@ -1,7 +1,15 @@
 # The machine for the test this repository can't run: an EC2 instance
 # launched with enclaves enabled. The checks build it, and nothing has booted
 # it.
-{ modulesPath, hello-eif, ... }:
+{
+  modulesPath,
+  pkgs,
+  hello-eif,
+  signer-eif,
+  signer-client,
+  aws-nitro-root,
+  ...
+}:
 {
   imports = [
     "${modulesPath}/virtualisation/amazon-image.nix"
@@ -12,9 +20,19 @@
   # CPUs are the one core the host can give up.
   services.nitro-enclaves.enable = true;
 
-  # The image to start, and the measurements to compare it with.
+  # The images to start, and the measurements to compare them with.
   environment.etc."nitro_enclaves/hello.eif".source = "${hello-eif}/image.eif";
   environment.etc."nitro_enclaves/hello.pcr.json".source = "${hello-eif}/pcr.json";
+  environment.etc."nitro_enclaves/signer.eif".source = "${signer-eif}/image.eif";
+  environment.etc."nitro_enclaves/signer.pcr.json".source = "${signer-eif}/pcr.json";
+
+  # What the signer's client needs to trust a real enclave: AWS's root. jq
+  # reads the PCRs to pin out of the build's pcr.json.
+  environment.etc."nitro_enclaves/aws-root.pem".source = aws-nitro-root;
+  environment.systemPackages = [
+    signer-client
+    pkgs.jq
+  ];
 
   system.stateVersion = "26.11";
 }

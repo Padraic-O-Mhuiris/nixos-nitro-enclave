@@ -59,7 +59,14 @@
 
       nixosConfigurations.ec2-host = nixpkgs.lib.nixosSystem {
         inherit system;
-        specialArgs.hello-eif = self.packages.${system}.hello-eif;
+        specialArgs = {
+          inherit (self.packages.${system})
+            hello-eif
+            signer-eif
+            signer-client
+            aws-nitro-root
+            ;
+        };
         modules = [ ./hosts/ec2.nix ];
       };
 
