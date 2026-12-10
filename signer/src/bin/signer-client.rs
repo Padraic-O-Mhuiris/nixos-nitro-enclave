@@ -18,18 +18,14 @@ use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 
-use aws_nitro_enclaves_cose::crypto::Openssl;
-use aws_nitro_enclaves_cose::CoseSign1;
-use aws_nitro_enclaves_nsm_api::api::AttestationDoc;
 use ed25519_dalek::{Signature, VerifyingKey};
-use openssl::pkey::{PKey, Public};
-use openssl::stack::Stack;
-use openssl::x509::store::X509StoreBuilder;
-use openssl::x509::{X509StoreContext, X509};
 use rand_core::{OsRng, RngCore};
-use serde_bytes::ByteBuf;
 use signer::{read_frame, write_frame, GREETING, PORT};
 use vsock::VsockStream;
+
+#[path = "../attestation.rs"]
+mod attestation;
+use attestation::Attestation;
 
 const USAGE: &str = "\
 usage:
@@ -178,25 +174,15 @@ fn verify(options: &Options) -> Result<(), Failure> {
     let signature = frame()?;
 
     // 1. Who signed the attestation document.
-    let cose = CoseSign1::from_bytes(&document).map_err(|e| {
-        refused(format!(
-            "the attestation isn't a COSE_Sign1 document: {e:?}"
-        ))
-    })?;
-    let unchecked = cose
-        .get_payload::<Openssl>(None)
-        .map_err(|e| refused(format!("the attestation has no payload: {e:?}")))?;
-    let doc = AttestationDoc::from_binary(&unchecked)
-        .map_err(|e| refused(format!("the attestation's payload isn't a document: {e:?}")))?;
+    let attestation = Attestation::parse(&document).map_err(refused)?;
     match &options.root {
         Some(root) => {
-            let leaf = check_chain(&doc.certificate, &doc.cabundle, root)?;
-            cose.get_payload::<Openssl>(Some(&leaf))
-                .map_err(|_| refused("the attestation's signature doesn't verify"))?;
+            attestation.check_signature(root).map_err(refused)?;
             println!("attestation: signed by a certificate that chains to {root}");
         }
         None => println!("attestation: signature not checked (--unsigned)"),
     }
+    let doc = &attestation.doc;
 
     // 2. That it answers this request.
     let expected_nonce = options.nonce.as_ref().unwrap_or(&sent_nonce);
@@ -209,7 +195,7 @@ fn verify(options: &Options) -> Result<(), Failure> {
 
     // 3. Which image it comes from.
     for (index, expected) in &options.pcrs {
-        let measured = doc.pcrs.get(index).map(|pcr| pcr.as_slice());
+        let measured = attestation.pcr(*index);
         if measured != Some(expected.as_slice()) {
             return Err(refused(format!(
                 "PCR{index} is {}, not the one given: another image signed this",
@@ -239,43 +225,4 @@ fn verify(options: &Options) -> Result<(), Failure> {
 
     println!("verified");
     Ok(())
-}
-
-/// Checks that the document's certificate chains, through its CA bundle, to
-/// the root in `root_path`, and returns the certificate's public key.
-fn check_chain(
-    certificate: &[u8],
-    cabundle: &[ByteBuf],
-    root_path: &str,
-) -> Result<PKey<Public>, Failure> {
-    let pem = std::fs::read(root_path).map_err(|e| refused(format!("{root_path}: {e}")))?;
-    let root = X509::from_pem(&pem)
-        .map_err(|_| refused(format!("{root_path} isn't a PEM certificate")))?;
-    let leaf = X509::from_der(certificate)
-        .map_err(|_| refused("the attestation's certificate isn't a certificate"))?;
-
-    // The bundle starts with the root, which comes from `root_path` instead.
-    let mut chain = Stack::new().map_err(refused)?;
-    for der in cabundle.iter().skip(1) {
-        let certificate = X509::from_der(der).map_err(|_| {
-            refused("the attestation's CA bundle holds something that isn't a certificate")
-        })?;
-        chain.push(certificate).map_err(refused)?;
-    }
-
-    let mut store = X509StoreBuilder::new().map_err(refused)?;
-    store.add_cert(root).map_err(refused)?;
-    let store = store.build();
-    let mut context = X509StoreContext::new().map_err(refused)?;
-    let (valid, why) = context
-        .init(&store, &leaf, &chain, |c| {
-            Ok((c.verify_cert()?, c.error().error_string()))
-        })
-        .map_err(refused)?;
-    if !valid {
-        return Err(refused(format!(
-            "the attestation's certificate doesn't chain to {root_path}: {why}"
-        )));
-    }
-    leaf.public_key().map_err(refused)
 }
