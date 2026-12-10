@@ -1,0 +1,9 @@
+[package]
+name = "pcrs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Prints an enclave's measurements as its security module reports them"
+
+[dependencies]
+aws-nitro-enclaves-nsm-api = "0.4"

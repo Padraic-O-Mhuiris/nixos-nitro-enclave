@@ -5,11 +5,11 @@
 # It doesn't emulate the host's side. On EC2 the kernel's nitro_enclaves
 # driver asks the Nitro hypervisor for the enclave; here QEMU plays the
 # hypervisor, and vhost-device-vsock stands in for the vsock between the two.
-{
-  pkgs,
-  eif,
-  expect,
-}:
+#
+# The image must print its PCR0 to PCR2 as `PCR<n>: <hex>` on its console.
+# The test compares them with the ones the build wrote to pcr.json: a key
+# policy names those, so the enclave must measure to the same values.
+{ pkgs, eif }:
 
 pkgs.testers.runNixOSTest {
   name = "nitro-enclave-emulated";
@@ -33,6 +33,8 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import json
+    import re
     from datetime import timedelta
 
     host.wait_for_unit("multi-user.target")
@@ -60,11 +62,23 @@ pkgs.testers.runNixOSTest {
     )
 
     try:
-        host.wait_until_succeeds(
-            "grep -qF '${expect}' /run/enclave-console.log", timeout=timedelta(minutes=2)
-        )
+        with subtest("the image boots and runs its entrypoint"):
+            host.wait_until_succeeds(
+                "grep -qF 'hello from the enclave' /run/enclave-console.log",
+                timeout=timedelta(minutes=2),
+            )
     finally:
-        print(host.execute("cat /run/enclave-console.log")[1])
+        console = host.execute("cat /run/enclave-console.log")[1]
+        print(console)
         print(host.execute("journalctl --no-pager -u enclave -u enclave-vsock -u enclave-heartbeat")[1])
+
+    with subtest("the enclave measures to the values the build printed"):
+        with open("${eif}/pcr.json") as f:
+            built = json.load(f)
+        measured = dict(re.findall(r"^(PCR\d): ([0-9a-f]+)", console, re.MULTILINE))
+        for name in ("PCR0", "PCR1", "PCR2"):
+            print(f"{name} built    {built[name]}")
+            print(f"{name} measured {measured.get(name)}")
+            assert measured.get(name) == built[name], f"{name} differs"
   '';
 }

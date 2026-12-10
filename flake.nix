@@ -28,9 +28,10 @@
     {
       packages.${system} = {
         nitro-cli = pkgs.callPackage ./pkgs/nitro-cli/package.nix { };
+        pcrs = pkgs.callPackage ./enclave/pcrs/package.nix { };
         hello-eif = pkgs.callPackage ./enclave/hello.nix {
           inherit nitro;
-          inherit (self.packages.${system}) nitro-cli;
+          inherit (self.packages.${system}) nitro-cli pcrs;
         };
       };
 
@@ -45,7 +46,6 @@
         emulated = import ./tests/emulated.nix {
           inherit pkgs;
           eif = self.packages.${system}.hello-eif;
-          expect = "hello from the enclave";
         };
       };
 
