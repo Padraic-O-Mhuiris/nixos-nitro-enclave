@@ -1,4 +1,4 @@
-{ rustPlatform }:
+{ lib, rustPlatform }:
 
 rustPlatform.buildRustPackage {
   pname = "pcrs";
@@ -9,6 +9,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Prints an enclave's measurements as its security module reports them";
+    license = lib.licenses.mit;
     mainProgram = "pcrs";
     platforms = [ "x86_64-linux" ];
   };

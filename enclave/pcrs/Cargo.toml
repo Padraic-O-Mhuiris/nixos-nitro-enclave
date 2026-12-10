@@ -3,6 +3,7 @@ name = "pcrs"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "MIT"
 description = "Prints an enclave's measurements as its security module reports them"
 
 [dependencies]

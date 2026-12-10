@@ -101,3 +101,7 @@ If step 5 prints `hello from the enclave`, a NixOS host can start an enclave. Wh
 ## Read next
 
 [docs/architecture.md](docs/architecture.md) has the flows, the invariants and a map of the code.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE). It covers this repository's own files. What the build fetches keeps its own licence, such as AWS's tools and init under Apache 2.0 and the Linux kernel under GPL 2.0.
