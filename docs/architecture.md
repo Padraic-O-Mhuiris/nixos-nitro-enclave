@@ -31,9 +31,10 @@ An image is a kernel, its command line and two ramdisks in one file. Building it
 
 ![The kernel, the kernel command line, and a bootstrap ramdisk made of the init, and nsm.ko with AWS's kernel, are measured into PCR1. A user ramdisk made of the root filesystem, which holds pcrs and the program, and of the entrypoint and environment, is measured into PCR2. eif_build assembles them into image.eif and writes pcr.json. PCR0 measures the whole image.](diagrams/image.svg)
 
-- A KMS key policy or a client pins these values, so they must not change between two builds of the same source. Every derivation of the image rebuilds bit for bit, the kernel from nixpkgs included.
+- A KMS key policy or a client pins these values, so they must not change between two builds of the same source. On one machine, every derivation of the four images rebuilds bit for bit, the kernel from nixpkgs included. A build on a second machine hasn't been compared.
+- `nitro-cli describe-eif`, AWS's own prediction of what the hypervisor will report, computes the same three values for each image (`tests/describe-eif.nix`).
 - The split matters at an update. A new kernel moves PCR1 and PCR0 and leaves PCR2 alone, which the two hello images here show.
-- `enclave/image.nix` builds every image through monzo/aws-nitro-util, around one program: `hello`, or the signer. The entrypoint prints the PCRs, then runs it. The init is AWS's ready-made one. The kernel is AWS's, or `enclave/kernel.nix`, where the enclave's drivers are built in.
+- `enclave/image.nix` builds every image through monzo/aws-nitro-util, around one program: `hello`, or the signer. The flake exports it as `lib.x86_64-linux.enclaveImage`. The entrypoint prints the PCRs, then runs the program. The init is AWS's ready-made one. The kernel is AWS's, or `enclave/kernel.nix`, where the enclave's drivers are built in.
 
 ### The signer earns a client's trust
 
@@ -96,7 +97,7 @@ QEMU computes the PCRs from the image file with its own code, so a match means i
 ## Invariants
 
 - **Every input of an image has a hash.** nixpkgs, aws-nitro-util and the crates come from lock files, and AWS's source and root certificate from fixed-output fetches. Nothing is downloaded while an image builds.
-- **Two builds of an image are identical.** `pcr.json` follows from the lock files alone.
+- **Two builds of an image are meant to be identical.** Nix builds each part in a sandbox from those inputs, and every part rebuilt bit for bit on the machine that checked it. That `pcr.json` follows from the lock files alone on any machine is the aim, not yet a result.
 - **An enclave loads no code after boot.** The command line says `nomodules`. The one module, `nsm.ko`, comes from the measured bootstrap ramdisk, and only with AWS's kernel.
 - **The signer's private key never leaves the enclave.** It is made in memory at boot, or comes from KMS encrypted to a throwaway key the enclave made. Nothing writes it out.
 - **The client and KMS trust nothing that passes through the host.** The client takes the PCRs to expect from its caller, the nonce from itself, and the key only from the attestation document. KMS takes the image from the document and the key to encrypt to from the document.
@@ -122,6 +123,7 @@ QEMU computes the PCRs from the image file with its own code, so a match means i
 | `signer/src/bin/signer-client.rs` | The client: `request` and `verify` |
 | `signer/src/bin/mock-kms.rs` | The mock KMS: `new-key`, `seal`, `serve` |
 | `tests/host.nix` | The host module on a NixOS VM |
+| `tests/describe-eif.nix` | `nitro-cli describe-eif` against each image's `pcr.json` |
 | `tests/qemu-enclave.nix` | What a test needs to boot an image under QEMU |
 | `tests/emulated.nix` | The hello image, and its PCRs |
 | `tests/signing.nix` | The signer and the client's checks |
