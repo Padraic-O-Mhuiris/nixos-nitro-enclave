@@ -41,6 +41,18 @@
         hello-eif-own-kernel = self.packages.${system}.hello-eif.override {
           kernel = self.packages.${system}.enclave-kernel;
         };
+
+        # The signer, in the enclave, and its client, on the host.
+        signer = pkgs.callPackage ./signer/package.nix { bin = "signer"; };
+        signer-client = pkgs.callPackage ./signer/package.nix { bin = "signer-client"; };
+        signer-eif = pkgs.callPackage ./enclave/image.nix {
+          inherit nitro;
+          inherit (self.packages.${system}) nitro-cli pcrs;
+          name = "signer";
+          program = "${self.packages.${system}.signer}/bin/signer";
+          kernel = self.packages.${system}.enclave-kernel;
+        };
+        aws-nitro-root = pkgs.callPackage ./pkgs/aws-nitro-root.nix { };
       };
 
       nixosModules.default = ./modules/nitro-enclaves.nix;
@@ -52,7 +64,12 @@
       };
 
       checks.${system} = {
-        inherit (self.packages.${system}) nitro-cli hello-eif;
+        inherit (self.packages.${system})
+          nitro-cli
+          hello-eif
+          signer-client
+          aws-nitro-root
+          ;
         host = import ./tests/host.nix {
           inherit pkgs;
           module = self.nixosModules.default;
@@ -64,6 +81,12 @@
         emulated-own-kernel = import ./tests/emulated.nix {
           inherit pkgs;
           eif = self.packages.${system}.hello-eif-own-kernel;
+        };
+        signing = import ./tests/signing.nix {
+          inherit pkgs;
+          eif = self.packages.${system}.signer-eif;
+          client = self.packages.${system}.signer-client;
+          awsRoot = self.packages.${system}.aws-nitro-root;
         };
         ec2-host = self.nixosConfigurations.ec2-host.config.system.build.toplevel;
       };
