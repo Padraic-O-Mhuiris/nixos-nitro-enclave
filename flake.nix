@@ -12,6 +12,14 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in
     {
+      packages.${system} = {
+        nitro-cli = pkgs.callPackage ./pkgs/nitro-cli/package.nix { };
+      };
+
+      checks.${system} = {
+        inherit (self.packages.${system}) nitro-cli;
+      };
+
       formatter.${system} = pkgs.nixfmt-tree;
     };
 }
