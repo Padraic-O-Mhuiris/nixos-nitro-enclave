@@ -30,8 +30,9 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     host.wait_for_unit("multi-user.target")
 
-    with subtest("the driver is loaded"):
+    with subtest("the driver and the vsock transport are loaded"):
         host.succeed("grep -q '^nitro_enclaves ' /proc/modules")
+        host.succeed("grep -q '^vmw_vsock_virtio_transport ' /proc/modules")
 
     with subtest("the allocator took two CPUs from the host"):
         host.wait_for_unit("nitro-enclaves-allocator.service")

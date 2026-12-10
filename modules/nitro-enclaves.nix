@@ -67,7 +67,14 @@ in
       }
     ];
 
-    boot.kernelModules = [ "nitro_enclaves" ];
+    # The host reaches its enclaves through a virtio vsock device on PCI
+    # (the kernel's Documentation/virt/ne_overview.rst). udev should load its
+    # transport when the device appears; loading it here doesn't depend on
+    # that.
+    boot.kernelModules = [
+      "nitro_enclaves"
+      "vmw_vsock_virtio_transport"
+    ];
 
     environment.systemPackages = [ cfg.package ];
     environment.etc."nitro_enclaves/allocator.yaml".source = allocatorConfig;
