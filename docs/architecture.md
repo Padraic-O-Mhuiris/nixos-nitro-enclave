@@ -54,9 +54,32 @@ On EC2 the first check carries the rest: without AWS's signature, the host could
 
 The signer speaks first on each connection. That tells the client it reached the signer, and works around QEMU's vsock forwarder, which drops a connection whose client writes before the enclave accepts it.
 
+### KMS releases a sealed key to the measured image
+
+A key made at boot dies with the enclave. A key that must survive restarts, or that someone else issued, such as an API token, is sealed under a KMS key instead. KMS opens it only for an enclave whose attestation its key policy names, and encrypts the answer to a key that exists only in that enclave.
+
+![An admin seals a signing key under the KMS key and gives the sealed key to the parent. At boot the signer fetches it from the parent's port 7000, makes a throwaway RSA key pair, and gets an attestation document carrying the RSA public key. It sends Decrypt, the sealed key and the document to the parent's port 6000, which relays them to mock-kms. KMS checks AWS's signature and whether its key policy names PCR0, and answers with the signing key encrypted to the RSA key. The parent relays the answer, which it can't open, and the signer decrypts it and signs with it.](diagrams/sealed-key.svg)
+
+- **The parent holds everything but the key.** It keeps the sealed key and relays both directions, and the test records that relay: the key's bytes never appear in it.
+- **The policy is the gate.** The same request, sent to a KMS whose policy names another PCR0, is refused. So is a document QEMU made, once KMS is given AWS's root.
+- **Every boot of the image gets the same key,** and no other image gets it. Changing the image changes PCR0, so an update means changing the policy, the key ceremony of a real deployment.
+
+`signer/src/bin/mock-kms.rs` stands in for KMS:
+
+| | AWS KMS | mock-kms |
+|---|---|---|
+| Request | Signed HTTPS call to `Decrypt`, with a `Recipient` | Three frames over TCP |
+| Who may ask | IAM, then the key policy | Anyone who reaches the port |
+| Policy on the image | `kms:RecipientAttestation:ImageSha384`, or any PCR | PCR0 |
+| Checks the document's signature | Always | Unless `--unsigned` |
+| Sealed key | KMS ciphertext blob | AES-256-GCM under a key in a file |
+| Answer | `CiphertextForRecipient`: CMS EnvelopedData to the RSA key | Bare RSA-OAEP-SHA-256 to the RSA key |
+
+The signer speaks only the mock's protocol. A real deployment needs a KMS client in the enclave that signs its calls with the instance role's credentials and talks HTTPS through `vsock-proxy`.
+
 ### The checks that stand in for EC2
 
-`tests/emulated.nix` and `tests/signing.nix` boot an image without EC2, through `tests/qemu-enclave.nix`. The first compares what the enclave measures with what the build printed; the second also runs `signer-client` against the signer.
+`tests/emulated.nix`, `tests/signing.nix` and `tests/sealed-key.nix` boot an image without EC2, through `tests/qemu-enclave.nix`. The first compares what the enclave measures with what the build printed. The second runs `signer-client` against the signer, and the third adds the mock KMS and the parent's two ports, played by `socat`.
 
 ![The test boots image.eif in QEMU's nitro-enclave machine on a NixOS test VM. QEMU boots the enclave's kernel and init and sets the PCRs. The init's heartbeat goes through vhost-device-vsock to socat on port 9000. The enclave runs pcrs and then hello, whose lines reach a console log. The test script reads the log and compares it with pcr.json.](diagrams/emulated.svg)
 
@@ -75,9 +98,9 @@ QEMU computes the PCRs from the image file with its own code, so a match means i
 - **Every input of an image has a hash.** nixpkgs, aws-nitro-util and the crates come from lock files, and AWS's source and root certificate from fixed-output fetches. Nothing is downloaded while an image builds.
 - **Two builds of an image are identical.** `pcr.json` follows from the lock files alone.
 - **An enclave loads no code after boot.** The command line says `nomodules`. The one module, `nsm.ko`, comes from the measured bootstrap ramdisk, and only with AWS's kernel.
-- **The signer's private key never leaves the enclave.** It is made in memory at boot, and nothing writes it out. A new boot makes a new key.
-- **The client trusts nothing that passes through the host.** It takes the PCRs to expect from its caller, the nonce from itself, and the key only from the attestation document.
-- **The enclave image holds the signer alone.** `signer-client` and OpenSSL are built from the same crate as a separate package, and stay out of the image.
+- **The signer's private key never leaves the enclave.** It is made in memory at boot, or comes from KMS encrypted to a throwaway key the enclave made. Nothing writes it out.
+- **The client and KMS trust nothing that passes through the host.** The client takes the PCRs to expect from its caller, the nonce from itself, and the key only from the attestation document. KMS takes the image from the document and the key to encrypt to from the document.
+- **The enclave image holds the signer, not its clients.** `signer-client` and `mock-kms` are built from the same crate as separate packages, and stay out of the image. The signer links OpenSSL, for the RSA key it receives KMS's answer with.
 - **CPU 0 and its siblings stay with the host.** The allocator picks whole cores from the rest.
 - **Only root and group `ne` start enclaves.** The device is `0660 root:ne`.
 - **The checks start no real enclave.** Whatever a check says about the hypervisor or AWS's signature comes from QEMU.
@@ -93,13 +116,16 @@ QEMU computes the PCRs from the image file with its own code, so a match means i
 | `enclave/hello.nix` | The hello program |
 | `enclave/kernel.nix` | The enclave's kernel, from nixpkgs |
 | `enclave/pcrs/` | The program that prints the enclave's measurements |
-| `signer/src/lib.rs` | The signer's port and frames, shared by both ends |
+| `signer/src/lib.rs` | The ports and frames, shared by the signer and the tools outside it |
+| `signer/src/attestation.rs` | Reading an attestation document and checking its signature, for the tools outside |
 | `signer/src/bin/signer.rs` | The signer, which runs in the enclave |
 | `signer/src/bin/signer-client.rs` | The client: `request` and `verify` |
+| `signer/src/bin/mock-kms.rs` | The mock KMS: `new-key`, `seal`, `serve` |
 | `tests/host.nix` | The host module on a NixOS VM |
 | `tests/qemu-enclave.nix` | What a test needs to boot an image under QEMU |
 | `tests/emulated.nix` | The hello image, and its PCRs |
 | `tests/signing.nix` | The signer and the client's checks |
+| `tests/sealed-key.nix` | The sealed signer, the mock KMS and the parent's relay |
 | `hosts/ec2.nix` | The system for the test on EC2 |
 | `docs/diagrams/` | The drawings, as Excalidraw scenes and SVGs |
 
@@ -114,4 +140,6 @@ QEMU computes the PCRs from the image file with its own code, so a match means i
 | Requests on `/dev/nsm` | A program in the enclave and the security module | aws-nitro-enclaves-nsm-api |
 | `PCR<n>: <hex>` lines on the console | An image and `tests/qemu-enclave.nix` | `enclave/pcrs/src/main.rs` prints them |
 | Greeting, nonce, message, document, signature on vsock port 5000 | The signer and its client | `signer/src/lib.rs` |
+| Sealed key on the parent's vsock port 7000 | The parent and the signer | Sent whole, then the connection closes |
+| `Decrypt`, sealed key, document; status, ciphertext, on the parent's port 6000 | The signer and KMS, through the parent | `signer/src/lib.rs` |
 | The attestation document: COSE_Sign1 over CBOR, with `pcrs`, `public_key`, `nonce`, `certificate`, `cabundle` | The security module and the client | AWS's Nitro Enclaves guide, "Verifying the root of trust" |

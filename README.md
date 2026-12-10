@@ -1,6 +1,6 @@
 # nixos-nitro-enclave
 
-A trial of two things: a NixOS machine as the host of AWS Nitro enclaves, and an enclave image built by Nix. Its last check is the enclave's purpose in miniature: a key that exists only inside the enclave signs a message, and a client trusts the signature because an attestation document ties the key to the image.
+A trial of two things: a NixOS machine as the host of AWS Nitro enclaves, and an enclave image built by Nix. Its last two checks are the enclave's purpose in miniature. A key that exists only inside the enclave signs a message, and a client trusts the signature because an attestation document ties the key to the image. Then a mock of AWS KMS releases a sealed key to that image and to no other.
 
 It exists because no published report shows a NixOS host starting an enclave, and AWS packages the host's tools for Amazon Linux only. Everything short of EC2 works. Two steps need EC2 and haven't run: the kernel's driver asking the Nitro hypervisor for an enclave, and AWS's signature on the attestation document.
 
@@ -16,7 +16,8 @@ It exists because no published report shows a NixOS host starting an enclave, an
 | Does the image boot? | Yes, on either kernel, under QEMU's emulation of an enclave, on a NixOS VM | `tests/emulated.nix` |
 | Does the enclave measure to the values the build printed? | Yes, under QEMU: PCR0 to PCR2 match `pcr.json` on either kernel | `tests/emulated.nix` |
 | Does a key born in the enclave sign, and does the client trust only that? | Yes, under QEMU. The client accepts the signer's signature, and refuses a changed message, another image's PCRs, a replayed answer, and QEMU's unsigned document once given AWS's root | `signer/`, `tests/signing.nix` |
-| Is the attestation document signed by AWS? | Not run: QEMU's documents carry no signature | `signer-client verify --root` |
+| Does KMS release a sealed key only to the measured image? | Yes, with a mock KMS under QEMU. The enclave gets the admin's key and signs with it, the seed never crosses the parent, and KMS refuses the same request under another image's PCR0 or AWS's root | `signer/src/bin/mock-kms.rs`, `tests/sealed-key.nix` |
+| Is the attestation document signed by AWS? | Not run: QEMU's documents carry no signature | `--root`, of `signer-client verify` and `mock-kms serve` |
 | Does a NixOS host start an enclave on EC2? | Not run | `hosts/ec2.nix` |
 
 nixpkgs is nixos-unstable of 16 October 2026, with kernel 6.18.56 and QEMU 11.1.2.
@@ -31,7 +32,7 @@ The checks need an x86_64 Linux machine whose Nix has the `kvm` and `nixos-test`
 
 1. Run `nix flake check -L`.
 
-   It builds the tools, three images and the EC2 host's system, and runs four NixOS VM tests. It ends with `all checks passed!`. The log of `emulated` holds the enclave's console, and three pairs of lines such as `PCR0 built …` and `PCR0 measured …`. The log of `signing` holds what `signer-client verify` printed for each case, ending in `verified` or `refused: …`.
+   It builds the tools, four images and the EC2 host's system, and runs five NixOS VM tests. It ends with `all checks passed!`. The log of `emulated` holds the enclave's console, and three pairs of lines such as `PCR0 built …` and `PCR0 measured …`. The logs of `signing` and `sealed-key` hold what `signer-client verify` and `mock-kms` printed for each case, ending in `verified`, `released` or `refused: …`.
 
    The first run builds a kernel, which took 25 minutes on 32 threads.
 
@@ -43,7 +44,8 @@ The checks need an x86_64 Linux machine whose Nix has the `kvm` and `nixos-test`
 
 - **The host starting an enclave.** The driver's device, `/dev/nitro_enclaves`, exists only on an EC2 instance launched with enclaves enabled. `tests/host.nix` ends where `nitro-cli run-enclave` fails to open it.
 - **The Nitro hypervisor's measurements.** Under QEMU the values come from QEMU's reading of the image file. They agree with AWS's `eif_build`, which makes two implementations. The hypervisor is the third.
-- **AWS's signature on the attestation document.** QEMU fills the document's certificate and signature with zeros, so the signing test runs the client with `--unsigned`. It shows only that the client refuses such a document once it is given AWS's root. Nothing here shows a document that passes that check, or a KMS key releasing a secret.
+- **AWS's signature on the attestation document.** QEMU fills the document's certificate and signature with zeros, so the client and the mock KMS run with `--unsigned`. The tests show only that each refuses such a document once it is given AWS's root. Nothing here shows a document that passes that check.
+- **AWS KMS itself.** The mock checks what KMS's Decrypt with a Recipient checks, the attestation and PCR0, and answers the same way, encrypted to the enclave's RSA key. It differs in transport and format: frames over TCP where KMS takes signed HTTPS calls, a sealed key under a key in a file, and bare RSA-OAEP where KMS answers in CMS. The signer speaks only the mock's protocol.
 
 ## The test on EC2
 
@@ -104,7 +106,26 @@ These steps haven't run. They come from AWS's documentation and from this reposi
 
    The last command prints `attestation: signed by a certificate that chains to /etc/nitro_enclaves/aws-root.pem`, then a line for the nonce and each PCR, and ends with `verified`.
 
-If step 5 prints `hello from the enclave`, a NixOS host can start an enclave. If step 7 ends with `verified`, a key that only that image can hold signed the message. What remains for a real use is KMS: a key whose policy names PCR0, and a program in the enclave that asks it for a secret.
+8. Stop it, seal a key under the mock KMS, play the parent's two ports, and start the sealed signer:
+
+   ```sh
+   nitro-cli terminate-enclave --enclave-name signer
+   mkdir -p /var/lib/kms /var/lib/parent
+   mock-kms new-key --out /var/lib/kms/key
+   head -c 32 /dev/urandom > /root/seed
+   mock-kms seal --key /var/lib/kms/key --in /root/seed --out /var/lib/parent/sealed-key
+   shred -u /root/seed
+   systemd-run --unit=kms mock-kms serve --key /var/lib/kms/key --listen 127.0.0.1:6001 \
+     --pcr0 "$(jq -r .PCR0 /etc/nitro_enclaves/sealed-signer.pcr.json)" --root /etc/nitro_enclaves/aws-root.pem
+   systemd-run --unit=parent-sealed-key socat VSOCK-LISTEN:7000,fork OPEN:/var/lib/parent/sealed-key,rdonly
+   systemd-run --unit=parent-kms-relay socat VSOCK-LISTEN:6000,fork TCP:127.0.0.1:6001
+   nitro-cli run-enclave --eif-path /etc/nitro_enclaves/sealed-signer.eif --cpu-count 2 --memory 512 --enclave-cid 16
+   journalctl -u kms
+   ```
+
+   The journal ends with `mock-kms: released the key, encrypted to the enclave`: the mock checked a genuine attestation against AWS's root. Step 7's request and verify, with `sealed-signer.pcr.json`, then end with `verified`, and print the same public key after every restart of the enclave.
+
+If step 5 prints `hello from the enclave`, a NixOS host can start an enclave. If step 7 ends with `verified`, a key that only that image can hold signed the message. If step 8 releases the key, an AWS-signed attestation passed the mock's checks; what remains for real use is a KMS client in the enclave, speaking signed HTTPS through `vsock-proxy`.
 
 ## What came up
 
