@@ -53,6 +53,19 @@
           kernel = self.packages.${system}.enclave-kernel;
         };
         aws-nitro-root = pkgs.callPackage ./pkgs/aws-nitro-root.nix { };
+
+        # The same signer with its key sealed in KMS, and a mock of KMS that
+        # releases it only to this image.
+        mock-kms = pkgs.callPackage ./signer/package.nix { bin = "mock-kms"; };
+        sealed-signer-eif = pkgs.callPackage ./enclave/image.nix {
+          inherit nitro;
+          inherit (self.packages.${system}) nitro-cli pcrs;
+          name = "sealed-signer";
+          program = pkgs.writeShellScript "sealed-signer" ''
+            exec ${self.packages.${system}.signer}/bin/signer --key-from-kms
+          '';
+          kernel = self.packages.${system}.enclave-kernel;
+        };
       };
 
       nixosModules.default = ./modules/nitro-enclaves.nix;
@@ -75,6 +88,7 @@
           nitro-cli
           hello-eif
           signer-client
+          mock-kms
           aws-nitro-root
           ;
         host = import ./tests/host.nix {
@@ -93,6 +107,13 @@
           inherit pkgs;
           eif = self.packages.${system}.signer-eif;
           client = self.packages.${system}.signer-client;
+          awsRoot = self.packages.${system}.aws-nitro-root;
+        };
+        sealed-key = import ./tests/sealed-key.nix {
+          inherit pkgs;
+          eif = self.packages.${system}.sealed-signer-eif;
+          client = self.packages.${system}.signer-client;
+          mockKms = self.packages.${system}.mock-kms;
           awsRoot = self.packages.${system}.aws-nitro-root;
         };
         ec2-host = self.nixosConfigurations.ec2-host.config.system.build.toplevel;
