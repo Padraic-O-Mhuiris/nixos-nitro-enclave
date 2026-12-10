@@ -10,10 +10,11 @@ It exists because no published report shows a NixOS host starting an enclave, an
 |---|---|---|
 | Do AWS's host tools build on nixpkgs? | Yes: `nitro-cli` 1.5.4, `vsock-proxy` and the allocator | `pkgs/nitro-cli` |
 | Can NixOS be set up as AWS's RPM sets up Amazon Linux? | Yes, as far as a VM shows. The driver loads, the allocator takes two CPUs and 256 MiB of hugepages from the host, and a member of `ne` runs `nitro-cli` | `modules/`, `tests/host.nix` |
-| Can Nix build an enclave image against this nixpkgs? | Yes, with monzo/aws-nitro-util and AWS's ready-made kernel and init | `enclave/hello.nix` |
-| Do two builds give the same image? | Yes. All thirteen derivations that assemble it rebuilt bit for bit | `nix build --rebuild` |
-| Does the image boot? | Yes, under QEMU's emulation of an enclave, on a NixOS VM | `tests/emulated.nix` |
-| Does the enclave measure to the values the build printed? | Yes, under QEMU: PCR0 to PCR2 match `pcr.json` | `tests/emulated.nix` |
+| Can Nix build an enclave image against this nixpkgs? | Yes, with monzo/aws-nitro-util and AWS's ready-made init | `enclave/hello.nix` |
+| Can the enclave's kernel come from nixpkgs? | Yes: Linux 6.18.56 with the enclave's drivers built in, in place of AWS's 4.14.256 of January 2022 | `enclave/kernel.nix` |
+| Do two builds give the same image? | Yes. All thirteen derivations that assemble it rebuilt bit for bit, and so did the kernel from nixpkgs | `nix build --rebuild` |
+| Does the image boot? | Yes, on either kernel, under QEMU's emulation of an enclave, on a NixOS VM | `tests/emulated.nix` |
+| Does the enclave measure to the values the build printed? | Yes, under QEMU: PCR0 to PCR2 match `pcr.json` on either kernel | `tests/emulated.nix` |
 | Does a NixOS host start an enclave on EC2? | Not run | `hosts/ec2.nix` |
 
 nixpkgs is nixos-unstable of 16 October 2026, with kernel 6.18.56 and QEMU 11.1.2.
@@ -39,11 +40,13 @@ The checks need an x86_64 Linux machine whose Nix has the `kvm` and `nixos-test`
 
 1. Run `nix flake check -L`.
 
-   It builds the tools, the image and the EC2 host's system, and runs two NixOS VM tests. It ends with `all checks passed!`. The log of `emulated` holds the enclave's console, and three pairs of lines such as `PCR0 built …` and `PCR0 measured …`.
+   It builds the tools, both images and the EC2 host's system, and runs three NixOS VM tests. It ends with `all checks passed!`. The log of `emulated` holds the enclave's console, and three pairs of lines such as `PCR0 built …` and `PCR0 measured …`.
+
+   The first run builds a kernel, which took 25 minutes on 32 threads.
 
 2. To see that the image is reproducible, run `nix build .#hello-eif --rebuild`.
 
-   It assembles the image again and compares the two. It prints `checking outputs of …`, and an error only when they differ.
+   It assembles the image again and compares the two. It prints `checking outputs of …`, and an error only when they differ. `nix build .#enclave-kernel --rebuild` does the same for the kernel, and takes as long as building it.
 
 ## What the checks can't show
 
@@ -102,7 +105,7 @@ If step 5 prints `hello from the enclave`, a NixOS host can start an enclave. Wh
 
 - **The allocator calls `lscpu`.** With a CPU count it picks whole cores through `lscpu`, which the first package left off its path. The VM test found it.
 - **aws-nitro-util's init doesn't evaluate here.** Its flake pins nixpkgs of March 2024. Following this nixpkgs, its Go init fails because `CGO_ENABLED` is set twice. Passing an init in avoids it, and the rest of the flake works.
-- **AWS's ready-made kernel is 4.14.256,** built in January 2022. The image boots with it. A kernel built from nixpkgs is the next thing to try.
+- **AWS's ready-made kernel is 4.14.256,** built in January 2022. The image boots with it. It also boots on Linux 6.18.56 from nixpkgs, where the NSM driver is built in and AWS's init skips the missing `nsm.ko`. The change of kernel moved PCR1 and left PCR2 alone.
 - **`nitro-cli` needs its log directory for everything,** even to list enclaves. The module creates it, with the group's rights.
 - **The kernel logs `No CPUs available in CPU pool` when the allocator starts.** The allocator empties the pool before it fills it, and the reservation succeeds [inference].
 
@@ -113,6 +116,7 @@ If step 5 prints `hello from the enclave`, a NixOS host can start an enclave. Wh
 | `pkgs/nitro-cli/` | The package of `nitro-cli`, `vsock-proxy` and `nitro-enclaves-allocator` |
 | `modules/nitro-enclaves.nix` | The NixOS module for a host, `services.nitro-enclaves` |
 | `enclave/hello.nix` | The enclave image |
+| `enclave/kernel.nix` | The enclave's kernel, from nixpkgs |
 | `enclave/pcrs/` | The program that prints the enclave's measurements |
 | `tests/host.nix` | The host module on a NixOS VM |
 | `tests/emulated.nix` | The image under QEMU's `nitro-enclave` machine |
