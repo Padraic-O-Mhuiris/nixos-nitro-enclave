@@ -26,12 +26,25 @@
       nitro = nitro-util.lib.${system};
     in
     {
+      # Builds an enclave image around one program:
+      #   enclaveImage { name = "app"; program = "${app}/bin/app"; }
+      # with `kernel = self.packages.x86_64-linux.enclave-kernel;` for the
+      # kernel from nixpkgs in place of AWS's. The image prints its PCRs on
+      # the console, then execs the program.
+      lib.${system}.enclaveImage =
+        args:
+        pkgs.callPackage ./enclave/image.nix (
+          {
+            inherit nitro;
+            inherit (self.packages.${system}) nitro-cli pcrs;
+          }
+          // args
+        );
+
       packages.${system} = {
         nitro-cli = pkgs.callPackage ./pkgs/nitro-cli/package.nix { };
         pcrs = pkgs.callPackage ./enclave/pcrs/package.nix { };
-        hello-eif = pkgs.callPackage ./enclave/image.nix {
-          inherit nitro;
-          inherit (self.packages.${system}) nitro-cli pcrs;
+        hello-eif = self.lib.${system}.enclaveImage {
           name = "hello";
           program = pkgs.callPackage ./enclave/hello.nix { };
         };
@@ -45,9 +58,7 @@
         # The signer, in the enclave, and its client, on the host.
         signer = pkgs.callPackage ./signer/package.nix { bin = "signer"; };
         signer-client = pkgs.callPackage ./signer/package.nix { bin = "signer-client"; };
-        signer-eif = pkgs.callPackage ./enclave/image.nix {
-          inherit nitro;
-          inherit (self.packages.${system}) nitro-cli pcrs;
+        signer-eif = self.lib.${system}.enclaveImage {
           name = "signer";
           program = "${self.packages.${system}.signer}/bin/signer";
           kernel = self.packages.${system}.enclave-kernel;
@@ -57,9 +68,7 @@
         # The same signer with its key sealed in KMS, and a mock of KMS that
         # releases it only to this image.
         mock-kms = pkgs.callPackage ./signer/package.nix { bin = "mock-kms"; };
-        sealed-signer-eif = pkgs.callPackage ./enclave/image.nix {
-          inherit nitro;
-          inherit (self.packages.${system}) nitro-cli pcrs;
+        sealed-signer-eif = self.lib.${system}.enclaveImage {
           name = "sealed-signer";
           program = pkgs.writeShellScript "sealed-signer" ''
             exec ${self.packages.${system}.signer}/bin/signer --key-from-kms
