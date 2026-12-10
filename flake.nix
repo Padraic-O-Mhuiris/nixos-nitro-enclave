@@ -37,6 +37,12 @@
 
       nixosModules.default = ./modules/nitro-enclaves.nix;
 
+      nixosConfigurations.ec2-host = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs.hello-eif = self.packages.${system}.hello-eif;
+        modules = [ ./hosts/ec2.nix ];
+      };
+
       checks.${system} = {
         inherit (self.packages.${system}) nitro-cli hello-eif;
         host = import ./tests/host.nix {
@@ -47,6 +53,7 @@
           inherit pkgs;
           eif = self.packages.${system}.hello-eif;
         };
+        ec2-host = self.nixosConfigurations.ec2-host.config.system.build.toplevel;
       };
 
       formatter.${system} = pkgs.nixfmt-tree;
