@@ -4,11 +4,11 @@ The drawings are Excalidraw scenes. Each `.svg` in `docs/diagrams/` has its `.ex
 
 ## Overview
 
-An AWS Nitro enclave is a small virtual machine that the Nitro hypervisor splits off an EC2 instance, its host. The enclave has no disk, no shell and no network; its only channel is a vsock to the host. This repository holds the two things someone must bring: what the host needs to start an enclave, and the image the enclave boots.
+An AWS Nitro enclave is a small virtual machine that the Nitro hypervisor splits off an EC2 instance, its host. The enclave has no disk, no shell and no network; its only channel is a vsock to the host. This repository holds the two things someone must bring: what the host needs to start an enclave, and the image the enclave boots. One image, the signer, shows what an enclave is for: a key that nothing outside it can use, and a proof of which code holds it.
 
-Three parties sit outside it: the operator who starts enclaves, the hypervisor, and AWS KMS, which can release a secret to an enclave whose measurements it knows.
+Four parties sit outside: the operator who starts enclaves, the hypervisor, AWS's Nitro PKI, which signs every attestation document a real enclave produces, and whoever relies on the enclave, here `signer-client`.
 
-![The operator runs nitro-cli on the NixOS host. nitro-cli and the allocator drive the kernel's nitro_enclaves driver, which asks the Nitro hypervisor to start the enclave. The hypervisor boots and measures the enclave's kernel and init, which answer nitro-cli with a heartbeat over vsock and run the application. The application asks the security module for its measurements, and could ask AWS KMS for a secret.](diagrams/context.svg)
+![The operator runs nitro-cli on the NixOS host. nitro-cli and the allocator drive the kernel's nitro_enclaves driver, which asks the Nitro hypervisor to start the enclave. The hypervisor boots and measures the enclave's kernel and init, which answer nitro-cli with a heartbeat over vsock and run the signer. signer-client sends the signer a message and a nonce over vsock. The signer asks the security module for an attestation of its key, and AWS's Nitro PKI signs the security module's documents.](diagrams/context.svg)
 
 The colours say how far the trial got. Green arrows ran on a NixOS VM. Blue ones ran with QEMU in the hypervisor's place. Orange ones need EC2, and haven't run.
 
@@ -29,47 +29,77 @@ The host prepares once at boot, and then every enclave is one `nitro-cli` proces
 
 An image is a kernel, its command line and two ramdisks in one file. Building it also gives three hashes, PCR0 to PCR2, which are what the hypervisor will report for an enclave that boots it.
 
-![The kernel, the kernel command line, and a bootstrap ramdisk made of the init, and nsm.ko with AWS's kernel, are measured into PCR1. A user ramdisk made of the root filesystem with hello and pcrs, and of the entrypoint and environment, is measured into PCR2. eif_build assembles them into image.eif and writes pcr.json. PCR0 measures the whole image.](diagrams/image.svg)
+![The kernel, the kernel command line, and a bootstrap ramdisk made of the init, and nsm.ko with AWS's kernel, are measured into PCR1. A user ramdisk made of the root filesystem, which holds pcrs and the program, and of the entrypoint and environment, is measured into PCR2. eif_build assembles them into image.eif and writes pcr.json. PCR0 measures the whole image.](diagrams/image.svg)
 
-- A KMS key policy names these values, so they must not change between two builds of the same source. Every derivation of the image rebuilds bit for bit, the kernel from nixpkgs included.
-- The split matters at an update. A new kernel moves PCR1 and PCR0 and leaves PCR2 alone, which the two images here show.
-- `enclave/hello.nix` builds the image through monzo/aws-nitro-util. The init is AWS's ready-made one. The kernel is AWS's, or `enclave/kernel.nix`, where the enclave's drivers are built in.
+- A KMS key policy or a client pins these values, so they must not change between two builds of the same source. Every derivation of the image rebuilds bit for bit, the kernel from nixpkgs included.
+- The split matters at an update. A new kernel moves PCR1 and PCR0 and leaves PCR2 alone, which the two hello images here show.
+- `enclave/image.nix` builds every image through monzo/aws-nitro-util, around one program: `hello`, or the signer. The entrypoint prints the PCRs, then runs it. The init is AWS's ready-made one. The kernel is AWS's, or `enclave/kernel.nix`, where the enclave's drivers are built in.
 
-### The check that stands in for EC2
+### The signer earns a client's trust
 
-`tests/emulated.nix` boots an image without EC2, and compares what the enclave measures with what the build printed.
+The signer makes its key in memory at boot, so the key exists only in that enclave. A client trusts a signature from it only when an attestation document ties the key to an image the client knows.
+
+![signer-client connects to the signer on vsock port 5000, and the signer greets it. The client sends a nonce and a message. The signer asks the security module for an attestation of its public key and the nonce, gets back a document with the PCRs, the public key and the nonce, signs the message, and returns the document and the signature. The client checks that AWS's root signed the document, which only EC2 can show, that the nonce and the PCRs are the ones it expects, and that the attested key signed the message.](diagrams/signing.svg)
+
+Each check stops one attack:
+
+| Check | Refuses | Tested |
+|---|---|---|
+| The document chains to AWS's root | A document the host made up, with a key the host holds | Only that QEMU's unsigned document is refused |
+| The nonce is this request's | An old answer replayed by the host | Yes |
+| The PCRs are the pinned ones | A signer built from other code, which could leak its key | Yes |
+| The attested key verifies the message | A signature from any other key, or over another message | Yes |
+
+On EC2 the first check carries the rest: without AWS's signature, the host could write any PCRs and key into a document. Under QEMU it can't run, so the signing test proves the protocol and the client's refusals, but not that a document is genuine.
+
+The signer speaks first on each connection. That tells the client it reached the signer, and works around QEMU's vsock forwarder, which drops a connection whose client writes before the enclave accepts it.
+
+### The checks that stand in for EC2
+
+`tests/emulated.nix` and `tests/signing.nix` boot an image without EC2, through `tests/qemu-enclave.nix`. The first compares what the enclave measures with what the build printed; the second also runs `signer-client` against the signer.
 
 ![The test boots image.eif in QEMU's nitro-enclave machine on a NixOS test VM. QEMU boots the enclave's kernel and init and sets the PCRs. The init's heartbeat goes through vhost-device-vsock to socat on port 9000. The enclave runs pcrs and then hello, whose lines reach a console log. The test script reads the log and compares it with pcr.json.](diagrams/emulated.svg)
 
-| On EC2 | In the check |
+| On EC2 | In the checks |
 |---|---|
 | The Nitro hypervisor, and its security module | QEMU's `nitro-enclave` machine |
-| The vsock between host and enclave | `vhost-device-vsock`, onto the VM's loopback vsock |
+| The vsock between host and enclave | `vhost-device-vsock`, onto the VM's loopback vsock, CID 1 |
 | `nitro-cli` answering the heartbeat | `socat` on port 9000 |
 | The kernel's driver | Nothing: QEMU starts the enclave itself |
+| AWS's signature on attestation documents | Nothing: QEMU fills the certificate and the signature with zeros |
 
-QEMU computes the PCRs from the image file with its own code, so a match means it and AWS's `eif_build` agree. It says nothing about the hypervisor, and QEMU's attestation document isn't signed by AWS.
+QEMU computes the PCRs from the image file with its own code, so a match means it and AWS's `eif_build` agree. It says nothing about the hypervisor.
 
 ## Invariants
 
-- **Every input of an image has a hash.** nixpkgs, aws-nitro-util and the crates come from lock files, and AWS's source from a fixed-output fetch. Nothing is downloaded while an image builds.
+- **Every input of an image has a hash.** nixpkgs, aws-nitro-util and the crates come from lock files, and AWS's source and root certificate from fixed-output fetches. Nothing is downloaded while an image builds.
 - **Two builds of an image are identical.** `pcr.json` follows from the lock files alone.
 - **An enclave loads no code after boot.** The command line says `nomodules`. The one module, `nsm.ko`, comes from the measured bootstrap ramdisk, and only with AWS's kernel.
+- **The signer's private key never leaves the enclave.** It is made in memory at boot, and nothing writes it out. A new boot makes a new key.
+- **The client trusts nothing that passes through the host.** It takes the PCRs to expect from its caller, the nonce from itself, and the key only from the attestation document.
+- **The enclave image holds the signer alone.** `signer-client` and OpenSSL are built from the same crate as a separate package, and stay out of the image.
 - **CPU 0 and its siblings stay with the host.** The allocator picks whole cores from the rest.
 - **Only root and group `ne` start enclaves.** The device is `0660 root:ne`.
-- **The checks start no real enclave.** Whatever a check says about the hypervisor comes from QEMU.
+- **The checks start no real enclave.** Whatever a check says about the hypervisor or AWS's signature comes from QEMU.
 
 ## Code map
 
 | Path | Holds |
 |---|---|
 | `pkgs/nitro-cli/` | The package of `nitro-cli`, `vsock-proxy` and `nitro-enclaves-allocator` |
+| `pkgs/aws-nitro-root.nix` | AWS's Nitro root certificate, checked against AWS's published fingerprint |
 | `modules/nitro-enclaves.nix` | The NixOS module for a host, `services.nitro-enclaves` |
-| `enclave/hello.nix` | The enclave image |
+| `enclave/image.nix` | Builds an enclave image around one program |
+| `enclave/hello.nix` | The hello program |
 | `enclave/kernel.nix` | The enclave's kernel, from nixpkgs |
 | `enclave/pcrs/` | The program that prints the enclave's measurements |
+| `signer/src/lib.rs` | The signer's port and frames, shared by both ends |
+| `signer/src/bin/signer.rs` | The signer, which runs in the enclave |
+| `signer/src/bin/signer-client.rs` | The client: `request` and `verify` |
 | `tests/host.nix` | The host module on a NixOS VM |
-| `tests/emulated.nix` | An image under QEMU's `nitro-enclave` machine |
+| `tests/qemu-enclave.nix` | What a test needs to boot an image under QEMU |
+| `tests/emulated.nix` | The hello image, and its PCRs |
+| `tests/signing.nix` | The signer and the client's checks |
 | `hosts/ec2.nix` | The system for the test on EC2 |
 | `docs/diagrams/` | The drawings, as Excalidraw scenes and SVGs |
 
@@ -82,4 +112,6 @@ QEMU computes the PCRs from the image file with its own code, so a match means i
 | The heartbeat: one byte to CID 3, port 9000 | The enclave's init and `nitro-cli` | AWS's `init.c`, in aws-nitro-enclaves-sdk-bootstrap |
 | The image file and its PCRs | The build and the hypervisor | aws-nitro-enclaves-image-format |
 | Requests on `/dev/nsm` | A program in the enclave and the security module | aws-nitro-enclaves-nsm-api |
-| `PCR<n>: <hex>` lines on the console | An image and `tests/emulated.nix` | `enclave/pcrs/src/main.rs` prints them |
+| `PCR<n>: <hex>` lines on the console | An image and `tests/qemu-enclave.nix` | `enclave/pcrs/src/main.rs` prints them |
+| Greeting, nonce, message, document, signature on vsock port 5000 | The signer and its client | `signer/src/lib.rs` |
+| The attestation document: COSE_Sign1 over CBOR, with `pcrs`, `public_key`, `nonce`, `certificate`, `cabundle` | The security module and the client | AWS's Nitro Enclaves guide, "Verifying the root of trust" |
