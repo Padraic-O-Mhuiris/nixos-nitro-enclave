@@ -6,7 +6,9 @@
   pkgs,
   hello-eif,
   signer-eif,
+  sealed-signer-eif,
   signer-client,
+  mock-kms,
   aws-nitro-root,
   ...
 }:
@@ -25,13 +27,18 @@
   environment.etc."nitro_enclaves/hello.pcr.json".source = "${hello-eif}/pcr.json";
   environment.etc."nitro_enclaves/signer.eif".source = "${signer-eif}/image.eif";
   environment.etc."nitro_enclaves/signer.pcr.json".source = "${signer-eif}/pcr.json";
+  environment.etc."nitro_enclaves/sealed-signer.eif".source = "${sealed-signer-eif}/image.eif";
+  environment.etc."nitro_enclaves/sealed-signer.pcr.json".source = "${sealed-signer-eif}/pcr.json";
 
-  # What the signer's client needs to trust a real enclave: AWS's root. jq
-  # reads the PCRs to pin out of the build's pcr.json.
+  # What the signer's client and the mock KMS need to trust a real enclave:
+  # AWS's root. jq reads the PCRs to pin out of the build's pcr.json, and
+  # socat plays the parent's two ports for the sealed signer.
   environment.etc."nitro_enclaves/aws-root.pem".source = aws-nitro-root;
   environment.systemPackages = [
     signer-client
+    mock-kms
     pkgs.jq
+    pkgs.socat
   ];
 
   system.stateVersion = "26.11";

@@ -76,7 +76,9 @@
           inherit (self.packages.${system})
             hello-eif
             signer-eif
+            sealed-signer-eif
             signer-client
+            mock-kms
             aws-nitro-root
             ;
         };
