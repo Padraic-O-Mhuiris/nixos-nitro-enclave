@@ -102,6 +102,17 @@
           mock-kms
           aws-nitro-root
           ;
+        describe-eif = pkgs.callPackage ./tests/describe-eif.nix {
+          inherit (self.packages.${system}) nitro-cli;
+          images = {
+            inherit (self.packages.${system})
+              hello-eif
+              hello-eif-own-kernel
+              signer-eif
+              sealed-signer-eif
+              ;
+          };
+        };
         host = import ./tests/host.nix {
           inherit pkgs;
           module = self.nixosModules.default;
