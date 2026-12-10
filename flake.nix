@@ -29,9 +29,11 @@
       packages.${system} = {
         nitro-cli = pkgs.callPackage ./pkgs/nitro-cli/package.nix { };
         pcrs = pkgs.callPackage ./enclave/pcrs/package.nix { };
-        hello-eif = pkgs.callPackage ./enclave/hello.nix {
+        hello-eif = pkgs.callPackage ./enclave/image.nix {
           inherit nitro;
           inherit (self.packages.${system}) nitro-cli pcrs;
+          name = "hello";
+          program = pkgs.callPackage ./enclave/hello.nix { };
         };
         # The same image on a kernel built from nixpkgs. The kernel takes
         # about 25 minutes to build on 32 threads, and no cache has it.
