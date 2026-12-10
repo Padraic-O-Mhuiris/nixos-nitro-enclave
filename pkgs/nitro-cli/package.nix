@@ -10,6 +10,7 @@
   file,
   gnugrep,
   gnused,
+  util-linux,
 }:
 
 rustPlatform.buildRustPackage (finalAttrs: {
@@ -58,6 +59,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
           file
           gnugrep
           gnused
+          util-linux
         ]
       }
   '';
