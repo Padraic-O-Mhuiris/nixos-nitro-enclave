@@ -33,6 +33,12 @@
           inherit nitro;
           inherit (self.packages.${system}) nitro-cli pcrs;
         };
+        # The same image on a kernel built from nixpkgs. The kernel takes
+        # about 25 minutes to build on 32 threads, and no cache has it.
+        enclave-kernel = pkgs.callPackage ./enclave/kernel.nix { };
+        hello-eif-own-kernel = self.packages.${system}.hello-eif.override {
+          kernel = self.packages.${system}.enclave-kernel;
+        };
       };
 
       nixosModules.default = ./modules/nitro-enclaves.nix;
@@ -52,6 +58,10 @@
         emulated = import ./tests/emulated.nix {
           inherit pkgs;
           eif = self.packages.${system}.hello-eif;
+        };
+        emulated-own-kernel = import ./tests/emulated.nix {
+          inherit pkgs;
+          eif = self.packages.${system}.hello-eif-own-kernel;
         };
         ec2-host = self.nixosConfigurations.ec2-host.config.system.build.toplevel;
       };
